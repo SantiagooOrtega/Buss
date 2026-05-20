@@ -1,0 +1,72 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: easybuss_db
+    environment:
+      POSTGRES_USER: ${DB_USER:-easybuss}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-easybuss123}
+      POSTGRES_DB: ${DB_NAME:-easybuss}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U easybuss"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: easybuss_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+  backend:
+    build: ./backend
+    container_name: easybuss_backend
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-easybuss}:${DB_PASSWORD:-easybuss123}@postgres:5432/${DB_NAME:-easybuss}
+      JWT_SECRET: ${JWT_SECRET:-supersecretjwt2025}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-refreshsecret2025}
+      REDIS_URL: redis://redis:6379
+      IA_SERVICE_URL: http://ia-service:8000
+      PORT: 3000
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - uploads:/app/uploads
+
+  ia-service:
+    build: ./ia-service
+    container_name: easybuss_ia
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-easybuss}:${DB_PASSWORD:-easybuss123}@postgres:5432/${DB_NAME:-easybuss}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend-web:
+    build: ./frontend-web
+    container_name: easybuss_web
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:

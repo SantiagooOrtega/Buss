@@ -1,0 +1,150 @@
+// Prisma Schema — Easy Buss
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Rol {
+  PASAJERO
+  ADMINISTRADOR
+}
+
+enum EstadoRuta {
+  ACTIVA
+  DEMORADA
+  SUSPENDIDA
+  INACTIVA
+}
+
+model Usuario {
+  id           Int            @id @default(autoincrement())
+  nombre       String
+  correo       String         @unique
+  password     String?
+  rol          Rol            @default(PASAJERO)
+  foto         String?
+  googleId     String?        @unique
+  fcmToken     String?
+  bloqueado    Boolean        @default(false)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  viajes       Viaje[]
+  favoritas    Favorita[]
+  notificaciones Notificacion[]
+  auditoria    Auditoria[]
+  quejas       Queja[]
+}
+
+model Ruta {
+  id          Int        @id @default(autoincrement())
+  numero      String     @unique
+  nombre      String
+  origen      String
+  destino     String
+  tarifa      Float      @default(2800)
+  estado      EstadoRuta @default(ACTIVA)
+  colorHex    String     @default("1D9E75")
+  descripcion String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  paradas     Parada[]
+  viajes      Viaje[]
+  favoritas   Favorita[]
+  notificaciones Notificacion[]
+  quejas      Queja[]
+}
+
+model Parada {
+  id        Int      @id @default(autoincrement())
+  nombre    String
+  latitud   Float
+  longitud  Float
+  orden     Int
+  rutaId    Int
+  ruta      Ruta     @relation(fields: [rutaId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([rutaId])
+}
+
+model Viaje {
+  id          Int      @id @default(autoincrement())
+  usuarioId   Int
+  rutaId      Int
+  calificacion Int?    @default(0)
+  fechaHora   DateTime @default(now())
+  usuario     Usuario  @relation(fields: [usuarioId], references: [id])
+  ruta        Ruta     @relation(fields: [rutaId], references: [id])
+
+  @@index([usuarioId])
+  @@index([rutaId])
+}
+
+model Favorita {
+  id        Int      @id @default(autoincrement())
+  usuarioId Int
+  rutaId    Int
+  createdAt DateTime @default(now())
+  usuario   Usuario  @relation(fields: [usuarioId], references: [id])
+  ruta      Ruta     @relation(fields: [rutaId], references: [id])
+
+  @@unique([usuarioId, rutaId])
+}
+
+model Notificacion {
+  id        Int      @id @default(autoincrement())
+  usuarioId Int
+  rutaId    Int?
+  tipo      String
+  mensaje   String
+  leida     Boolean  @default(false)
+  createdAt DateTime @default(now())
+  usuario   Usuario  @relation(fields: [usuarioId], references: [id])
+  ruta      Ruta?    @relation(fields: [rutaId], references: [id])
+
+  @@index([usuarioId])
+}
+
+model Auditoria {
+  id        Int      @id @default(autoincrement())
+  usuarioId Int?
+  accion    String
+  detalle   String?
+  ip        String?
+  createdAt DateTime @default(now())
+  usuario   Usuario? @relation(fields: [usuarioId], references: [id])
+}
+
+enum TipoQueja {
+  CONDUCTOR
+  VEHICULO
+  RETRASO
+  RUTA
+  OTRO
+}
+
+enum EstadoQueja {
+  PENDIENTE
+  EN_REVISION
+  RESUELTA
+}
+
+model Queja {
+  id          Int         @id @default(autoincrement())
+  usuarioId   Int
+  rutaId      Int
+  tipo        TipoQueja   @default(OTRO)
+  descripcion String
+  estado      EstadoQueja @default(PENDIENTE)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  usuario     Usuario     @relation(fields: [usuarioId], references: [id])
+  ruta        Ruta        @relation(fields: [rutaId], references: [id])
+
+  @@index([rutaId])
+  @@index([usuarioId])
+}
