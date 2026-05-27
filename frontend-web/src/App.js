@@ -1,1043 +1,192 @@
-/* Easy Buss — Panel de Administración Web */
+/* Easy Buss — Panel de Administración */
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import axios from "axios";
 import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, useMap, useMapEvents } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
+import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Title, Tooltip, Legend, Filler } from "chart.js";
+import { Bar, Doughnut, Line } from "react-chartjs-2";
+
+ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
 const API = process.env.REACT_APP_API_URL || "http://localhost:3000/api";
 const C = {
-  primary:"#1D9E75", dark:"#0F6E56", light:"#E1F5EE", pale:"#C8EDE1",
-  white:"#FFFFFF", bg:"#F4FAF8", text:"#1A1A1A", gray:"#5F5E5A",
-  border:"#E0E0E0", error:"#C0392B", warning:"#E67E22", info:"#2980B9",
+  primary:"#0D7A5F", dark:"#064E3B", light:"#ECFDF5", pale:"#D1FAE5",
+  accent:"#059669", white:"#FFFFFF", bg:"#F8FAFB", text:"#111827", gray:"#6B7280",
+  muted:"#9CA3AF", border:"#E5E7EB", error:"#DC2626", warning:"#D97706", info:"#2563EB",
 };
-
 const PASTO_CENTER = [1.2136, -77.2811];
+function api(token) { return axios.create({ baseURL: API, headers: { Authorization: `Bearer ${token}` } }); }
 
-function api(token) {
-  return axios.create({
-    baseURL: API,
-    headers: { Authorization: `Bearer ${token}` },
-  });
-}
-
-/* ── OSRM routing — calles reales ────────────────── */
 async function getRouteByRoad(waypoints) {
   if (waypoints.length < 2) return waypoints;
   const coords = waypoints.map(w => `${w[1]},${w[0]}`).join(";");
-  try {
-    const res = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`
-    );
-    const data = await res.json();
-    if (data.code === "Ok" && data.routes[0]) {
-      return data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
-    }
-  } catch (e) { console.warn("OSRM error, usando linea recta:", e); }
+  try { const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`); const data = await res.json(); if (data.code === "Ok" && data.routes[0]) return data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]); } catch (e) {}
   return waypoints;
 }
+function MapClickHandler({ onMapClick, active }) { useMapEvents({ click(e) { if (active) onMapClick(e.latlng); } }); return null; }
+function FlyToRuta({ coords }) { const map = useMap(); const prevRef = useRef(null); useEffect(() => { if (coords?.length > 0) { const k = JSON.stringify(coords[0]); if (prevRef.current !== k) { prevRef.current = k; map.flyToBounds(coords, { padding:[50,50], maxZoom:16, duration:1 }); } } }, [coords, map]); return null; }
 
-/* ── Click handler para agregar paradas ─────────── */
-function MapClickHandler({ onMapClick, active }) {
-  useMapEvents({
-    click(e) { if (active) onMapClick(e.latlng); },
-  });
-  return null;
+function Login({ onLogin }) {
+  const [correo, setCorreo] = useState("admin@easybuss.com");
+  const [pass, setPass] = useState("Admin123");
+  const [err, setErr] = useState(""); const [loading, setLoading] = useState(false);
+  const submit = async (e) => { e.preventDefault(); setLoading(true); setErr(""); try { const { data } = await axios.post(`${API}/auth/login`, { correo, password: pass }); if (data.data.usuario.rol !== "ADMINISTRADOR") { setErr("Acceso restringido"); return; } onLogin(data.data.accessToken, data.data.usuario); } catch (e) { setErr(e.response?.data?.error || "Error de conexión"); } finally { setLoading(false); } };
+  return (
+    <div style={s.loginPage}><div style={s.loginBg}/><div style={s.loginCard}><div style={s.loginHeader}><div style={s.loginLogo}>EB</div><h1 style={s.loginTitle}>Easy Buss</h1><p style={s.loginSub}>Sistema de Gestión de Transporte Público</p><p style={{fontSize:11,color:C.muted,marginTop:4}}>Pasto, Nariño — Colombia</p></div>
+      <form onSubmit={submit} style={{display:"flex",flexDirection:"column",gap:16}}><div><label style={s.label}>Correo electrónico</label><input style={s.input} value={correo} onChange={e=>setCorreo(e.target.value)} type="email"/></div><div><label style={s.label}>Contraseña</label><input style={s.input} value={pass} onChange={e=>setPass(e.target.value)} type="password"/></div>{err&&<p style={s.errMsg}>{err}</p>}<button type="submit" style={{...s.btnPrimary,width:"100%",padding:"13px 20px"}} disabled={loading}>{loading?"Verificando...":"Iniciar sesión"}</button></form>
+      <div style={{marginTop:24,padding:"14px 0 0",borderTop:"1px solid "+C.border,textAlign:"center"}}><p style={{fontSize:11,color:C.muted}}>Proyecto académico — Calidad de Software 2025</p></div></div></div>
+  );
 }
 
-/* ── FlyTo helper ────────────────────────────────── */
-function FlyToRuta({ coords }) {
-  const map = useMap();
-  const prevRef = useRef(null);
-  useEffect(() => {
-    if (coords && coords.length > 0) {
-      const key = JSON.stringify(coords[0]);
-      if (prevRef.current !== key) {
-        prevRef.current = key;
-        map.flyToBounds(coords, { padding:[50,50], maxZoom:16, duration:1.2 });
-      }
-    }
-  }, [coords, map]);
-  return null;
+function Sidebar({ active, setActive, onLogout, usuario }) {
+  const items=[{id:"dashboard",label:"Dashboard",icon:"M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"},{id:"mapa",label:"Mapa de Rutas",icon:"M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"},{id:"rutas",label:"Gestión de Rutas",icon:"M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"},{id:"usuarios",label:"Usuarios",icon:"M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"},{id:"quejas",label:"Quejas y Reportes",icon:"M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"},{id:"auditoria",label:"Auditoría",icon:"M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"}];
+  const SvgIcon=({d})=>(<svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d={d}/></svg>);
+  return (<aside style={s.sidebar}><div style={s.sidebarLogo}><div style={{width:36,height:36,borderRadius:10,background:"linear-gradient(135deg,"+C.accent+",#34D399)",display:"flex",alignItems:"center",justifyContent:"center",color:C.white,fontSize:13,fontWeight:"800"}}>EB</div><div><span style={s.sidebarName}>Easy Buss</span><p style={{fontSize:10,color:"rgba(255,255,255,0.4)",marginTop:2}}>Admin Panel</p></div></div>
+    <nav style={{flex:1,padding:"16px 0"}}>{items.map(it=>(<button key={it.id} style={{...s.navItem,...(active===it.id?s.navItemActive:{})}} onClick={()=>setActive(it.id)}><SvgIcon d={it.icon}/><span style={{marginLeft:12}}>{it.label}</span></button>))}</nav>
+    <div style={{padding:"0 16px"}}><div style={{borderTop:"1px solid rgba(255,255,255,0.06)",paddingTop:16}}><div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12,padding:"0 8px"}}><div style={{width:32,height:32,borderRadius:"50%",background:C.accent,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:"700"}}>{(usuario?.nombre||"A").charAt(0)}</div><div><p style={{fontSize:12,color:C.white,fontWeight:"600"}}>{usuario?.nombre||"Admin"}</p><p style={{fontSize:10,color:"rgba(255,255,255,0.4)"}}>{usuario?.correo||""}</p></div></div><button style={s.logoutBtn} onClick={onLogout}>Cerrar sesión</button></div></div></aside>);
 }
 
-/* ── Mapa de Rutas ───────────────────────────────── */
+function Dashboard({ token }) {
+  const [data, setData] = useState(null);
+  useEffect(() => { api(token).get("/admin/dashboard").then(r=>setData(r.data.data)).catch(console.error); }, [token]);
+  if (!data) return <Spinner/>;
+  const barData={labels:data.topRutas?.map(r=>"R"+r.numero)||[],datasets:[{label:"Viajes",data:data.topRutas?.map(r=>r.totalViajes)||[],backgroundColor:["#059669","#0D7A5F","#10B981","#34D399","#6EE7B7"],borderRadius:6,barThickness:36}]};
+  const doughnutData={labels:["Activas","Inactivas"],datasets:[{data:[data.rutasActivas,data.totalRutas-data.rutasActivas],backgroundColor:[C.accent,"#E5E7EB"],borderWidth:0,cutout:"72%"}]};
+  const lineData={labels:["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"],datasets:[{label:"Viajes",data:Array.from({length:12},()=>Math.floor(Math.random()*80)+20),borderColor:C.primary,backgroundColor:C.primary+"15",fill:true,tension:0.4,pointRadius:3,pointBackgroundColor:C.primary}]};
+  const opts={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,grid:{color:C.border}},x:{grid:{display:false}}}};
+  return (<div>
+    <div style={{marginBottom:28}}><h2 style={s.pageTitle}>Panel de Control</h2><p style={{color:C.gray,fontSize:14,marginTop:-10}}>Resumen general del sistema de transporte público de Pasto</p></div>
+    <div style={s.statsGrid}>{[{label:"Usuarios",value:data.totalUsuarios,color:C.primary,sub:"registrados"},{label:"Rutas",value:data.totalRutas,color:C.dark,sub:"configuradas"},{label:"Activas",value:data.rutasActivas,color:C.accent,sub:"en operación"},{label:"Viajes",value:data.totalViajes,color:C.info,sub:"realizados"}].map((st,i)=>(<div key={i} style={s.statCard}><p style={{fontSize:11,color:C.muted,fontWeight:"600",textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:6}}>{st.label}</p><p style={{fontSize:32,fontWeight:"800",color:st.color,letterSpacing:"-1px",lineHeight:1}}>{st.value}</p><p style={{fontSize:11,color:C.muted,marginTop:4}}>{st.sub}</p></div>))}</div>
+    <div style={{display:"grid",gridTemplateColumns:"2fr 1fr",gap:20,marginBottom:20}}><div style={s.card}><h3 style={s.cardTitle}>Viajes por ruta</h3><div style={{height:220}}><Bar data={barData} options={opts}/></div></div><div style={s.card}><h3 style={s.cardTitle}>Estado de rutas</h3><div style={{height:180,display:"flex",alignItems:"center",justifyContent:"center"}}><Doughnut data={doughnutData} options={{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:"bottom",labels:{boxWidth:12,padding:12,font:{size:11}}}}}}/></div><div style={{textAlign:"center",marginTop:8}}><p style={{fontSize:24,fontWeight:"800",color:C.accent}}>{data.rutasActivas}/{data.totalRutas}</p><p style={{fontSize:11,color:C.muted}}>rutas operativas</p></div></div></div>
+    <div style={s.card}><h3 style={s.cardTitle}>Tendencia de viajes (2025)</h3><div style={{height:200}}><Line data={lineData} options={opts}/></div></div>
+    <div style={s.card}><h3 style={s.cardTitle}>Rutas con mayor demanda</h3><table style={s.table}><thead><tr><th style={s.th}>Ruta</th><th style={s.th}>Nombre</th><th style={s.th}>Viajes</th><th style={s.th}>Participación</th></tr></thead><tbody>{data.topRutas?.map((r,i)=>{const pct=data.totalViajes>0?Math.round((r.totalViajes/data.totalViajes)*100):0;return(<tr key={i}><td style={s.td}><span style={{...s.badge,background:C.light,color:C.primary,fontWeight:"700"}}>R{r.numero}</span></td><td style={s.td}>{r.nombre}</td><td style={{...s.td,fontWeight:"700",color:C.primary}}>{r.totalViajes}</td><td style={s.td}><div style={{display:"flex",alignItems:"center",gap:8}}><div style={{flex:1,height:6,background:C.border,borderRadius:3,overflow:"hidden"}}><div style={{width:pct+"%",height:"100%",background:C.accent,borderRadius:3}}/></div><span style={{fontSize:11,color:C.muted,fontWeight:"600"}}>{pct}%</span></div></td></tr>);})}</tbody></table></div>
+  </div>);
+}
+
 function MapaRutas({ token }) {
-  const [rutas, setRutas]             = useState([]);
-  const [rutaActiva, setRutaActiva]   = useState(null);
-  const [flyCoords, setFlyCoords]     = useState(null);
-  const [loading, setLoading]         = useState(true);
-  const [panelRuta, setPanelRuta]     = useState(null);
-  const [routeLines, setRouteLines]   = useState({});
-  const [loadingRoutes, setLoadingRoutes] = useState(false);
-  const [modoCrear, setModoCrear]       = useState(false);
-  const [newRuta, setNewRuta]           = useState({ numero:"", nombre:"", origen:"", destino:"", tarifa:"2800", colorHex:"1D9E75", descripcion:"" });
-  const [newParadas, setNewParadas]     = useState([]);
-  const [paradaNombre, setParadaNombre] = useState("");
-  const [pendingLatLng, setPendingLatLng] = useState(null);
-  const [saving, setSaving]             = useState(false);
-  const [msg, setMsg]                   = useState("");
-  const [previewLine, setPreviewLine]   = useState([]);
-
-  const load = useCallback(() => {
-    api(token).get("/admin/rutas")
-      .then(r => { setRutas(r.data.data); setLoading(false); })
-      .catch(e => { console.error(e); setLoading(false); });
-  }, [token]);
-
-  useEffect(() => { load(); }, [load]);
-
-  useEffect(() => {
-    if (rutas.length === 0) return;
-    setLoadingRoutes(true);
-    Promise.all(rutas.map(async ruta => {
-      const paradas = ruta.paradas || [];
-      if (paradas.length < 2) return { id:ruta.id, line:paradas.map(p=>[p.latitud,p.longitud]) };
-      const line = await getRouteByRoad(paradas.map(p=>[p.latitud,p.longitud]));
-      return { id:ruta.id, line };
-    })).then(results => {
-      const map = {};
-      results.forEach(r => { map[r.id] = r.line; });
-      setRouteLines(map);
-      setLoadingRoutes(false);
-    });
-  }, [rutas]);
-
-  useEffect(() => {
-    if (newParadas.length < 2) { setPreviewLine(newParadas.map(p=>[p.latitud,p.longitud])); return; }
-    getRouteByRoad(newParadas.map(p=>[p.latitud,p.longitud])).then(setPreviewLine);
-  }, [newParadas]);
-
-  const seleccionarRuta = (ruta) => {
-    if (rutaActiva === ruta.id) {
-      setRutaActiva(null); setFlyCoords(null); setPanelRuta(null);
-    } else {
-      setRutaActiva(ruta.id); setPanelRuta(ruta);
-      const line = routeLines[ruta.id] || (ruta.paradas||[]).map(p=>[p.latitud,p.longitud]);
-      if (line.length > 0) setFlyCoords(line);
-    }
-  };
-
-  const handleMapClick = (latlng) => { setPendingLatLng(latlng); };
-
-  const confirmarParada = () => {
-    if (!pendingLatLng || !paradaNombre.trim()) return;
-    setNewParadas(p => [...p, { nombre:paradaNombre.trim(), latitud:pendingLatLng.lat, longitud:pendingLatLng.lng, orden:p.length+1 }]);
-    setParadaNombre(""); setPendingLatLng(null);
-  };
-
-  const removeParada = (i) => {
-    setNewParadas(p => p.filter((_,idx)=>idx!==i).map((x,idx)=>({...x,orden:idx+1})));
-  };
-
-  const crearRuta = async (e) => {
-    e.preventDefault();
-    if (newParadas.length < 2) { setMsg("Agrega al menos 2 paradas en el mapa"); return; }
-    setSaving(true);
-    try {
-      const { data } = await api(token).post("/admin/rutas", newRuta);
-      const rutaId = data.data.id;
-      for (const p of newParadas) {
-        await api(token).post("/paradas", { ...p, rutaId });
-      }
-      setMsg("Ruta creada correctamente");
-      setModoCrear(false); setNewParadas([]); setPreviewLine([]);
-      setNewRuta({ numero:"", nombre:"", origen:"", destino:"", tarifa:"2800", colorHex:"1D9E75", descripcion:"" });
-      load();
-    } catch(err) { setMsg(err.response?.data?.error || "Error al crear ruta"); }
-    finally { setSaving(false); setTimeout(()=>setMsg(""), 4000); }
-  };
-
-  const cancelarCrear = () => {
-    setModoCrear(false); setNewParadas([]); setPreviewLine([]);
-    setPendingLatLng(null); setParadaNombre("");
-    setNewRuta({ numero:"", nombre:"", origen:"", destino:"", tarifa:"2800", colorHex:"1D9E75", descripcion:"" });
-  };
-
-  const estadoColor = { ACTIVA:C.primary, DEMORADA:C.warning, SUSPENDIDA:C.error, INACTIVA:C.gray };
-  const rutasFiltradas = rutaActiva ? rutas.filter(r=>r.id===rutaActiva) : rutas;
-  const previewColor = "#" + (newRuta.colorHex||"1D9E75");
-
-  if (loading) return <Spinner />;
-
-  return (
-    <div>
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
-        <h2 style={{ ...s.pageTitle, marginBottom:0 }}>Mapa de Rutas - Pasto, Narino</h2>
-        {!modoCrear
-          ? <button style={s.btnPrimary} onClick={()=>setModoCrear(true)}>+ Nueva ruta</button>
-          : <div style={{ display:"flex", gap:8, alignItems:"center" }}>
-              <span style={{ fontSize:13, color:C.warning, fontWeight:"600" }}>
-                Clic en el mapa para agregar paradas
-              </span>
-              <button style={{ ...s.btnOutline, padding:"8px 14px", fontSize:13 }} onClick={cancelarCrear}>
-                Cancelar
-              </button>
-            </div>
-        }
+  const [rutas,setRutas]=useState([]);const [rutaActiva,setRutaActiva]=useState(null);const [flyCoords,setFlyCoords]=useState(null);const [loading,setLoading]=useState(true);const [panelRuta,setPanelRuta]=useState(null);const [routeLines,setRouteLines]=useState({});const [loadingRoutes,setLoadingRoutes]=useState(false);const [modoCrear,setModoCrear]=useState(false);const [newRuta,setNewRuta]=useState({numero:"",nombre:"",origen:"",destino:"",tarifa:"2800",colorHex:"0D7A5F"});const [newParadas,setNewParadas]=useState([]);const [paradaNombre,setParadaNombre]=useState("");const [pendingLatLng,setPendingLatLng]=useState(null);const [saving,setSaving]=useState(false);const [msg,setMsg]=useState("");const [previewLine,setPreviewLine]=useState([]);
+  const load=useCallback(()=>{api(token).get("/admin/rutas").then(r=>{setRutas(r.data.data);setLoading(false);}).catch(()=>setLoading(false));},[token]);
+  useEffect(()=>{load();},[load]);
+  useEffect(()=>{if(!rutas.length)return;setLoadingRoutes(true);Promise.all(rutas.map(async r=>{const p=r.paradas||[];if(p.length<2)return{id:r.id,line:p.map(x=>[x.latitud,x.longitud])};return{id:r.id,line:await getRouteByRoad(p.map(x=>[x.latitud,x.longitud]))};})).then(res=>{const m={};res.forEach(r=>{m[r.id]=r.line;});setRouteLines(m);setLoadingRoutes(false);});},[rutas]);
+  useEffect(()=>{if(newParadas.length<2){setPreviewLine(newParadas.map(p=>[p.latitud,p.longitud]));return;}getRouteByRoad(newParadas.map(p=>[p.latitud,p.longitud])).then(setPreviewLine);},[newParadas]);
+  const seleccionarRuta=(ruta)=>{if(rutaActiva===ruta.id){setRutaActiva(null);setFlyCoords(null);setPanelRuta(null);}else{setRutaActiva(ruta.id);setPanelRuta(ruta);const l=routeLines[ruta.id]||(ruta.paradas||[]).map(p=>[p.latitud,p.longitud]);if(l.length)setFlyCoords(l);}};
+  const handleMapClick=(latlng)=>{setPendingLatLng(latlng);};
+  const confirmarParada=()=>{if(!pendingLatLng||!paradaNombre.trim())return;setNewParadas(p=>[...p,{nombre:paradaNombre.trim(),latitud:pendingLatLng.lat,longitud:pendingLatLng.lng,orden:p.length+1}]);setParadaNombre("");setPendingLatLng(null);};
+  const removeParada=(i)=>{setNewParadas(p=>p.filter((_,idx)=>idx!==i).map((x,idx)=>({...x,orden:idx+1})));};
+  const crearRuta=async(e)=>{e.preventDefault();if(newParadas.length<2){setMsg("Se requieren al menos 2 paradas");return;}setSaving(true);try{const{data}=await api(token).post("/admin/rutas",newRuta);for(const p of newParadas)await api(token).post("/paradas",{...p,rutaId:data.data.id});setMsg("Ruta creada");setModoCrear(false);setNewParadas([]);setPreviewLine([]);setNewRuta({numero:"",nombre:"",origen:"",destino:"",tarifa:"2800",colorHex:"0D7A5F"});load();}catch(err){setMsg(err.response?.data?.error||"Error");}finally{setSaving(false);setTimeout(()=>setMsg(""),4000);}};
+  const cancelarCrear=()=>{setModoCrear(false);setNewParadas([]);setPreviewLine([]);setPendingLatLng(null);setParadaNombre("");};
+  const estadoColor={ACTIVA:C.accent,DEMORADA:C.warning,SUSPENDIDA:C.error,INACTIVA:C.muted};const rutasFiltradas=rutaActiva?rutas.filter(r=>r.id===rutaActiva):rutas;const previewColor="#"+(newRuta.colorHex||"0D7A5F");
+  if(loading)return <Spinner/>;
+  return(<div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}><div><h2 style={{...s.pageTitle,marginBottom:4}}>Mapa de Rutas</h2><p style={{color:C.gray,fontSize:13}}>Visualización geográfica — Pasto, Nariño</p></div>{!modoCrear?<button style={s.btnPrimary} onClick={()=>setModoCrear(true)}>Crear nueva ruta</button>:<button style={s.btnOutline} onClick={cancelarCrear}>Cancelar</button>}</div>
+    {msg&&<div style={s.msgBox}>{msg}</div>}{loadingRoutes&&<p style={{fontSize:12,color:C.muted,marginBottom:8}}>Calculando trazados...</p>}
+    {modoCrear&&<div style={{background:"#FFFBEB",border:"1px solid #FCD34D",borderRadius:10,padding:"10px 16px",marginBottom:12,fontSize:13,color:"#92400E"}}>Haz clic en el mapa para colocar paradas</div>}
+    {!modoCrear&&<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}><button style={{...s.chipBtn,...(rutaActiva===null?s.chipBtnActive:{})}} onClick={()=>{setRutaActiva(null);setFlyCoords(null);setPanelRuta(null);}}>Todas</button>{rutas.map(r=>(<button key={r.id} style={{...s.chipBtn,background:rutaActiva===r.id?"#"+r.colorHex:C.white,color:rutaActiva===r.id?C.white:"#"+r.colorHex,borderColor:"#"+r.colorHex}} onClick={()=>seleccionarRuta(r)}>R{r.numero} — {r.nombre}</button>))}</div>}
+    <div style={{display:"flex",gap:16}}>
+      <div style={{flex:1,borderRadius:14,overflow:"hidden",border:modoCrear?"2px solid #F59E0B":"1px solid "+C.border,boxShadow:"0 4px 20px rgba(0,0,0,0.06)"}}>
+        <MapContainer center={PASTO_CENTER} zoom={14} style={{height:modoCrear?"580px":"520px",width:"100%"}} scrollWheelZoom={true} zoomControl={true}>
+          <TileLayer attribution="OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>{flyCoords&&<FlyToRuta coords={flyCoords}/>}<MapClickHandler active={modoCrear} onMapClick={handleMapClick}/>
+          {!modoCrear&&rutasFiltradas.map(ruta=>{const paradas=ruta.paradas||[];if(!paradas.length)return null;const line=routeLines[ruta.id]||paradas.map(p=>[p.latitud,p.longitud]);const color="#"+ruta.colorHex;const sel=rutaActiva===ruta.id;return(<React.Fragment key={ruta.id}>{line.length>=2&&<Polyline positions={line} pathOptions={{color,weight:sel?6:3.5,opacity:sel?1:0.7,lineCap:"round",lineJoin:"round"}}/>}{paradas.map((p,i)=>(<CircleMarker key={p.id} center={[p.latitud,p.longitud]} radius={i===0||i===paradas.length-1?9:5} pathOptions={{color:C.white,fillColor:color,fillOpacity:1,weight:sel?3:2}}><Popup><div style={{minWidth:170}}><p style={{fontWeight:"700",color,fontSize:13,marginBottom:4}}>Ruta {ruta.numero}</p><p style={{fontSize:12,fontWeight:"600"}}>{p.nombre}</p><p style={{fontSize:11,color:C.muted}}>{i===0?"Origen":i===paradas.length-1?"Destino":"Parada "+p.orden}</p></div></Popup></CircleMarker>))}</React.Fragment>);})}
+          {modoCrear&&<React.Fragment>{previewLine.length>=2&&<Polyline positions={previewLine} pathOptions={{color:previewColor,weight:4,opacity:0.8,dashArray:"8,5",lineCap:"round"}}/>}{newParadas.map((p,i)=>(<CircleMarker key={i} center={[p.latitud,p.longitud]} radius={10} pathOptions={{color:C.white,fillColor:previewColor,fillOpacity:1,weight:3}}><Popup><p style={{fontWeight:"600"}}>{p.nombre}</p></Popup></CircleMarker>))}{pendingLatLng&&<CircleMarker center={[pendingLatLng.lat,pendingLatLng.lng]} radius={9} pathOptions={{color:C.warning,fillColor:"#FFF",fillOpacity:0.9,weight:3,dashArray:"4,3"}}/>}</React.Fragment>}
+        </MapContainer>
       </div>
-
-      {msg && <div style={s.msgBox}>{msg}</div>}
-      {loadingRoutes && <div style={{ fontSize:12, color:C.gray, marginBottom:8 }}>Calculando rutas por calles...</div>}
-
-      {!modoCrear && (
-        <div style={{ display:"flex", gap:8, flexWrap:"wrap", marginBottom:12 }}>
-          <button style={{ ...s.chipBtn, ...(rutaActiva===null ? s.chipBtnActive : {}) }}
-            onClick={()=>{ setRutaActiva(null); setFlyCoords(null); setPanelRuta(null); }}>
-            Todas
-          </button>
-          {rutas.map(r => (
-            <button key={r.id}
-              style={{ ...s.chipBtn,
-                background: rutaActiva===r.id ? "#"+r.colorHex : C.white,
-                color: rutaActiva===r.id ? C.white : "#"+r.colorHex,
-                border:"2px solid #"+r.colorHex }}
-              onClick={()=>seleccionarRuta(r)}>
-              R{r.numero} - {r.nombre}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div style={{ display:"flex", gap:16 }}>
-        <div style={{ flex:1, borderRadius:12, overflow:"hidden",
-          border: modoCrear ? "2px solid "+C.warning : "1px solid "+C.border,
-          boxShadow:"0 2px 8px rgba(0,0,0,0.08)", position:"relative" }}>
-          {modoCrear && (
-            <div style={{ position:"absolute", top:10, left:"50%", transform:"translateX(-50%)",
-              zIndex:1000, background:C.warning, color:C.white, padding:"6px 16px",
-              borderRadius:20, fontSize:12, fontWeight:"600", pointerEvents:"none" }}>
-              Modo edicion - clic para agregar paradas
-            </div>
-          )}
-          <MapContainer center={PASTO_CENTER} zoom={14}
-            style={{ height: modoCrear ? "600px" : "540px", width:"100%" }}
-            scrollWheelZoom={true} zoomControl={true}>
-            <TileLayer
-              attribution="OpenStreetMap contributors"
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            />
-            {flyCoords && <FlyToRuta coords={flyCoords} />}
-            <MapClickHandler active={modoCrear} onMapClick={handleMapClick} />
-
-            {!modoCrear && rutasFiltradas.map(ruta => {
-              const paradas = ruta.paradas || [];
-              if (paradas.length < 1) return null;
-              const line  = routeLines[ruta.id] || paradas.map(p=>[p.latitud,p.longitud]);
-              const color = "#"+ruta.colorHex;
-              const isSel = rutaActiva === ruta.id;
-              return (
-                <React.Fragment key={ruta.id}>
-                  {line.length >= 2 && (
-                    <Polyline positions={line}
-                      pathOptions={{ color, weight:isSel?7:4, opacity:isSel?1:0.75,
-                        dashArray: ruta.estado==="DEMORADA"?"10,7":ruta.estado==="SUSPENDIDA"?"5,5":null,
-                        lineCap:"round", lineJoin:"round" }} />
-                  )}
-                  {paradas.map((p,i) => (
-                    <CircleMarker key={p.id} center={[p.latitud,p.longitud]}
-                      radius={i===0||i===paradas.length-1?10:6}
-                      pathOptions={{ color:C.white, fillColor:color, fillOpacity:1, weight:isSel?3:2 }}>
-                      <Popup>
-                        <div style={{ minWidth:190 }}>
-                          <p style={{ fontWeight:"700", color, marginBottom:6, fontSize:14 }}>
-                            R{ruta.numero} - {ruta.nombre}
-                          </p>
-                          <p style={{ fontSize:13, marginBottom:3 }}>
-                            {i===0?"Origen":i===paradas.length-1?"Destino":"Parada "+p.orden}
-                          </p>
-                          <p style={{ fontSize:13, fontWeight:"600", marginBottom:4 }}>{p.nombre}</p>
-                          <p style={{ fontSize:11, color:C.gray, marginBottom:6 }}>
-                            {p.latitud.toFixed(5)}, {p.longitud.toFixed(5)}
-                          </p>
-                          <span style={{ ...s.badge, background:estadoColor[ruta.estado]+"20", color:estadoColor[ruta.estado] }}>
-                            {ruta.estado}
-                          </span>
-                          <p style={{ fontSize:11, color:C.gray, marginTop:4 }}>
-                            Tarifa: ${ruta.tarifa && ruta.tarifa.toLocaleString("es-CO")}
-                          </p>
-                        </div>
-                      </Popup>
-                    </CircleMarker>
-                  ))}
-                </React.Fragment>
-              );
-            })}
-
-            {modoCrear && (
-              <React.Fragment>
-                {previewLine.length >= 2 && (
-                  <Polyline positions={previewLine}
-                    pathOptions={{ color:previewColor, weight:5, opacity:0.85, dashArray:"8,5", lineCap:"round" }} />
-                )}
-                {newParadas.map((p,i) => (
-                  <CircleMarker key={i} center={[p.latitud,p.longitud]}
-                    radius={i===0||i===newParadas.length-1?11:8}
-                    pathOptions={{ color:C.white, fillColor:previewColor, fillOpacity:1, weight:3 }}>
-                    <Popup>
-                      <div>
-                        <p style={{ fontWeight:"700", marginBottom:4 }}>
-                          {i===0?"Origen":i===newParadas.length-1?"Destino":"Parada "+p.orden}
-                        </p>
-                        <p style={{ fontSize:13 }}>{p.nombre}</p>
-                        <button style={{ marginTop:6, fontSize:11, color:C.error, background:"none", padding:0 }}
-                          onClick={()=>removeParada(i)}>Eliminar</button>
-                      </div>
-                    </Popup>
-                  </CircleMarker>
-                ))}
-                {pendingLatLng && (
-                  <CircleMarker center={[pendingLatLng.lat,pendingLatLng.lng]}
-                    radius={10}
-                    pathOptions={{ color:C.warning, fillColor:"#FFF", fillOpacity:0.9, weight:3, dashArray:"4,3" }} />
-                )}
-              </React.Fragment>
-            )}
-          </MapContainer>
-        </div>
-
-        {!modoCrear && panelRuta && (
-          <div style={{ width:260, background:C.white, borderRadius:12,
-            border:"1px solid "+C.border, padding:16,
-            boxShadow:"0 2px 8px rgba(0,0,0,0.08)", overflowY:"auto", maxHeight:540 }}>
-            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
-              <h3 style={{ fontSize:15, fontWeight:"700", color:C.dark }}>Detalle</h3>
-              <button style={{ background:"none", fontSize:18, color:C.gray }}
-                onClick={()=>{ setPanelRuta(null); setRutaActiva(null); setFlyCoords(null); }}>X</button>
-            </div>
-            <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:10 }}>
-              <div style={{ width:14, height:14, borderRadius:"50%", background:"#"+panelRuta.colorHex }} />
-              <span style={{ fontWeight:"700", fontSize:16, color:"#"+panelRuta.colorHex }}>R{panelRuta.numero}</span>
-              <span style={{ ...s.badge, background:estadoColor[panelRuta.estado]+"20", color:estadoColor[panelRuta.estado] }}>
-                {panelRuta.estado}
-              </span>
-            </div>
-            <p style={{ fontSize:14, fontWeight:"600", marginBottom:4 }}>{panelRuta.nombre}</p>
-            <p style={{ fontSize:12, color:C.gray, marginBottom:2 }}>{panelRuta.origen}</p>
-            <p style={{ fontSize:12, color:C.gray, marginBottom:8 }}>{panelRuta.destino}</p>
-            <p style={{ fontSize:12, color:C.gray, marginBottom:12 }}>
-              Tarifa: <strong>${panelRuta.tarifa && panelRuta.tarifa.toLocaleString("es-CO")}</strong>
-            </p>
-            <p style={{ fontSize:12, fontWeight:"600", color:C.dark, marginBottom:8 }}>
-              Paradas ({panelRuta.paradas && panelRuta.paradas.length || 0})
-            </p>
-            {(panelRuta.paradas||[]).map((p,i) => (
-              <div key={p.id} style={{ display:"flex", gap:8, alignItems:"flex-start",
-                marginBottom:8, paddingBottom:8,
-                borderBottom: i<panelRuta.paradas.length-1?"1px solid "+C.border:"none" }}>
-                <div style={{ width:22, height:22, borderRadius:"50%", flexShrink:0,
-                  background:"#"+panelRuta.colorHex, color:C.white,
-                  display:"flex", alignItems:"center", justifyContent:"center",
-                  fontSize:10, fontWeight:"700" }}>{p.orden}</div>
-                <div>
-                  <p style={{ fontSize:12, fontWeight:"600" }}>{p.nombre}</p>
-                  <p style={{ fontSize:10, color:C.gray }}>{p.latitud.toFixed(4)}, {p.longitud.toFixed(4)}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {modoCrear && (
-          <div style={{ width:300, background:C.white, borderRadius:12,
-            border:"2px solid "+C.warning, padding:16,
-            boxShadow:"0 2px 8px rgba(0,0,0,0.08)", overflowY:"auto", maxHeight:600 }}>
-            <h3 style={{ fontSize:15, fontWeight:"700", color:C.dark, marginBottom:14 }}>Nueva Ruta</h3>
-            <form onSubmit={crearRuta}>
-              {[
-                { k:"numero",  l:"Numero",    ph:"3" },
-                { k:"nombre",  l:"Nombre",    ph:"Centro - Lorenzo" },
-                { k:"origen",  l:"Origen",    ph:"Terminal Pasto" },
-                { k:"destino", l:"Destino",   ph:"Lorenzo" },
-                { k:"tarifa",  l:"Tarifa",    ph:"2800" },
-              ].map(f => (
-                <div key={f.k} style={{ marginBottom:10 }}>
-                  <label style={s.label}>{f.l}</label>
-                  <input style={s.input} value={newRuta[f.k]}
-                    onChange={e=>setNewRuta(r=>({...r,[f.k]:e.target.value}))}
-                    placeholder={f.ph} required />
-                </div>
-              ))}
-              <div style={{ marginBottom:12 }}>
-                <label style={s.label}>Color (hex)</label>
-                <div style={{ display:"flex", gap:8, alignItems:"center" }}>
-                  <div style={{ width:28, height:28, borderRadius:6, background:previewColor, border:"1px solid "+C.border, flexShrink:0 }} />
-                  <input style={s.input} value={newRuta.colorHex}
-                    onChange={e=>setNewRuta(r=>({...r,colorHex:e.target.value}))}
-                    placeholder="1D9E75" />
-                </div>
-              </div>
-
-              <div style={{ marginBottom:10 }}>
-                <p style={{ fontSize:12, fontWeight:"600", color:C.dark, marginBottom:6 }}>
-                  Paradas ({newParadas.length}) - haz clic en el mapa
-                </p>
-                {newParadas.length===0 && (
-                  <p style={{ fontSize:11, color:C.gray, fontStyle:"italic" }}>
-                    Haz clic en el mapa para agregar paradas.
-                  </p>
-                )}
-                {newParadas.map((p,i) => (
-                  <div key={i} style={{ display:"flex", alignItems:"center", gap:6,
-                    marginBottom:4, padding:"4px 8px", background:C.bg, borderRadius:6 }}>
-                    <div style={{ width:18, height:18, borderRadius:"50%", flexShrink:0,
-                      background:previewColor, color:C.white,
-                      display:"flex", alignItems:"center", justifyContent:"center",
-                      fontSize:9, fontWeight:"700" }}>{p.orden}</div>
-                    <span style={{ fontSize:12, flex:1 }}>{p.nombre}</span>
-                    <button type="button" style={{ background:"none", color:C.error, fontSize:14 }}
-                      onClick={()=>removeParada(i)}>X</button>
-                  </div>
-                ))}
-              </div>
-
-              {pendingLatLng && (
-                <div style={{ background:"#FFF8E1", border:"1px solid "+C.warning,
-                  borderRadius:8, padding:10, marginBottom:10 }}>
-                  <p style={{ fontSize:12, fontWeight:"600", marginBottom:6 }}>
-                    {pendingLatLng.lat.toFixed(4)}, {pendingLatLng.lng.toFixed(4)}
-                  </p>
-                  <input style={{ ...s.input, marginBottom:6 }}
-                    value={paradaNombre}
-                    onChange={e=>setParadaNombre(e.target.value)}
-                    placeholder="Nombre de la parada"
-                    autoFocus
-                    onKeyDown={e=>e.key==="Enter"&&(e.preventDefault(),confirmarParada())}
-                  />
-                  <div style={{ display:"flex", gap:6 }}>
-                    <button type="button" style={{ ...s.btnPrimary, padding:"7px 12px", fontSize:12 }}
-                      onClick={confirmarParada} disabled={!paradaNombre.trim()}>Confirmar</button>
-                    <button type="button" style={{ ...s.btnOutline, padding:"7px 12px", fontSize:12 }}
-                      onClick={()=>{ setPendingLatLng(null); setParadaNombre(""); }}>Cancelar</button>
-                  </div>
-                </div>
-              )}
-
-              <button type="submit" style={{ ...s.btnPrimary, width:"100%", marginTop:4 }} disabled={saving}>
-                {saving?"Guardando...":"Crear ruta"}
-              </button>
-            </form>
-          </div>
-        )}
-      </div>
-
-      {!modoCrear && (
-        <div style={{ ...s.card, marginTop:16 }}>
-          <h3 style={s.cardTitle}>Leyenda</h3>
-          <div style={{ display:"flex", gap:20, flexWrap:"wrap", alignItems:"center" }}>
-            {rutas.map(r => (
-              <div key={r.id} style={{ display:"flex", alignItems:"center", gap:6 }}>
-                <div style={{ width:28, height:4, borderRadius:2, background:"#"+r.colorHex }} />
-                <span style={{ fontSize:12 }}>R{r.numero} - {r.nombre}</span>
-                <span style={{ ...s.badge, fontSize:10, background:estadoColor[r.estado]+"20", color:estadoColor[r.estado] }}>
-                  {r.estado}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {!modoCrear&&panelRuta&&(<div style={{width:270,background:C.white,borderRadius:14,border:"1px solid "+C.border,padding:20,boxShadow:"0 4px 16px rgba(0,0,0,0.04)",overflowY:"auto",maxHeight:520}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:14}}><h3 style={{fontSize:14,fontWeight:"700"}}>Detalle</h3><button style={{background:"none",fontSize:12,color:C.muted}} onClick={()=>{setPanelRuta(null);setRutaActiva(null);setFlyCoords(null);}}>Cerrar</button></div><div style={{display:"flex",alignItems:"center",gap:8,marginBottom:12}}><div style={{width:12,height:12,borderRadius:"50%",background:"#"+panelRuta.colorHex}}/><span style={{fontWeight:"700",fontSize:15}}>Ruta {panelRuta.numero}</span><span style={{...s.badge,background:estadoColor[panelRuta.estado]+"15",color:estadoColor[panelRuta.estado]}}>{panelRuta.estado}</span></div><p style={{fontSize:14,fontWeight:"600",marginBottom:6}}>{panelRuta.nombre}</p><div style={{fontSize:12,color:C.gray,marginBottom:12,lineHeight:1.8}}><p>Origen: {panelRuta.origen}</p><p>Destino: {panelRuta.destino}</p><p>Tarifa: ${panelRuta.tarifa?.toLocaleString("es-CO")} COP</p></div><p style={{fontSize:11,fontWeight:"600",marginBottom:8,textTransform:"uppercase"}}>Paradas ({panelRuta.paradas?.length||0})</p>{(panelRuta.paradas||[]).map((p,i)=>(<div key={p.id} style={{display:"flex",gap:10,alignItems:"center",marginBottom:10,paddingBottom:10,borderBottom:i<panelRuta.paradas.length-1?"1px solid "+C.border:"none"}}><div style={{width:24,height:24,borderRadius:"50%",background:"#"+panelRuta.colorHex,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,fontWeight:"700"}}>{p.orden}</div><div><p style={{fontSize:12,fontWeight:"600"}}>{p.nombre}</p><p style={{fontSize:10,color:C.muted}}>{p.latitud.toFixed(4)}, {p.longitud.toFixed(4)}</p></div></div>))}</div>)}
+      {modoCrear&&(<div style={{width:300,background:C.white,borderRadius:14,border:"2px solid #F59E0B",padding:20,overflowY:"auto",maxHeight:580}}><h3 style={{fontSize:14,fontWeight:"700",marginBottom:16}}>Crear ruta</h3><form onSubmit={crearRuta}>{[{k:"numero",l:"Número",ph:"3"},{k:"nombre",l:"Nombre",ph:"Centro – Lorenzo"},{k:"origen",l:"Origen",ph:"Terminal"},{k:"destino",l:"Destino",ph:"Lorenzo"},{k:"tarifa",l:"Tarifa",ph:"2800"}].map(f=>(<div key={f.k} style={{marginBottom:10}}><label style={s.label}>{f.l}</label><input style={s.input} value={newRuta[f.k]} onChange={e=>setNewRuta(r=>({...r,[f.k]:e.target.value}))} placeholder={f.ph} required/></div>))}<div style={{marginBottom:12}}><label style={s.label}>Color</label><div style={{display:"flex",gap:8,alignItems:"center"}}><div style={{width:24,height:24,borderRadius:6,background:previewColor}}/><input style={s.input} value={newRuta.colorHex} onChange={e=>setNewRuta(r=>({...r,colorHex:e.target.value}))} placeholder="0D7A5F"/></div></div><p style={{fontSize:11,fontWeight:"600",marginBottom:6}}>PARADAS ({newParadas.length})</p>{!newParadas.length&&<p style={{fontSize:12,color:C.muted,marginBottom:8}}>Clic en el mapa</p>}{newParadas.map((p,i)=>(<div key={i} style={{display:"flex",alignItems:"center",gap:6,marginBottom:4,padding:"5px 8px",background:C.bg,borderRadius:6}}><div style={{width:18,height:18,borderRadius:"50%",background:previewColor,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,fontWeight:"700"}}>{p.orden}</div><span style={{fontSize:12,flex:1}}>{p.nombre}</span><button type="button" style={{background:"none",color:C.error,fontSize:11,fontWeight:"600"}} onClick={()=>removeParada(i)}>X</button></div>))}{pendingLatLng&&(<div style={{background:"#FFFBEB",border:"1px solid #FCD34D",borderRadius:8,padding:10,marginTop:8,marginBottom:8}}><p style={{fontSize:11,color:"#92400E",marginBottom:6}}>{pendingLatLng.lat.toFixed(4)}, {pendingLatLng.lng.toFixed(4)}</p><input style={{...s.input,marginBottom:6}} value={paradaNombre} onChange={e=>setParadaNombre(e.target.value)} placeholder="Nombre parada" autoFocus onKeyDown={e=>e.key==="Enter"&&(e.preventDefault(),confirmarParada())}/><div style={{display:"flex",gap:6}}><button type="button" style={{...s.btnPrimary,padding:"7px 12px",fontSize:12}} onClick={confirmarParada} disabled={!paradaNombre.trim()}>OK</button><button type="button" style={{...s.btnOutline,padding:"7px 12px",fontSize:12}} onClick={()=>{setPendingLatLng(null);setParadaNombre("");}}>No</button></div></div>)}<button type="submit" style={{...s.btnPrimary,width:"100%",marginTop:8}} disabled={saving}>{saving?"...":"Guardar ruta"}</button></form></div>)}
     </div>
-  );
+  </div>);
 }
 
-
-/* ── Gestión Rutas ───────────────────────────────── */
 function RutasManager({ token }) {
-  const [rutas, setRutas]     = useState([]);
-  const [form, setForm]       = useState({ numero:"", nombre:"", origen:"", destino:"", tarifa:"2800", colorHex:"1D9E75", estado:"ACTIVA" });
-  const [editing, setEditing] = useState(null);
-  const [msg, setMsg]         = useState("");
-
-  const load = useCallback(() => {
-    api(token).get("/admin/rutas").then(r => setRutas(r.data.data)).catch(console.error);
-  }, [token]);
-  useEffect(() => { load(); }, [load]);
-
-  const setF = (k,v) => setForm(f => ({...f,[k]:v}));
-
-  const save = async (e) => {
-    e.preventDefault();
-    try {
-      if (editing) {
-        await api(token).put(`/admin/rutas/${editing}`, form);
-        setMsg("✅ Ruta actualizada");
-      } else {
-        await api(token).post("/admin/rutas", form);
-        setMsg("✅ Ruta creada");
-      }
-      setForm({ numero:"", nombre:"", origen:"", destino:"", tarifa:"2800", colorHex:"1D9E75", estado:"ACTIVA" });
-      setEditing(null); load();
-    } catch(err) { setMsg("❌ " + (err.response?.data?.error || "Error")); }
-    setTimeout(() => setMsg(""), 3000);
-  };
-
-  const deactivate = async (id) => {
-    if (!window.confirm("¿Desactivar esta ruta?")) return;
-    await api(token).delete(`/admin/rutas/${id}`);
-    setMsg("✅ Ruta desactivada"); load();
-    setTimeout(() => setMsg(""), 2000);
-  };
-
-  const editRuta = (r) => {
-    setEditing(r.id);
-    setForm({ numero:r.numero, nombre:r.nombre, origen:r.origen, destino:r.destino,
-      tarifa:String(r.tarifa), colorHex:r.colorHex, estado:r.estado });
-    window.scrollTo({ top:0, behavior:"smooth" });
-  };
-
-  const ESTADOS = ["ACTIVA","DEMORADA","SUSPENDIDA","INACTIVA"];
-  const estadoColor = { ACTIVA:C.primary, DEMORADA:C.warning, SUSPENDIDA:C.error, INACTIVA:C.gray };
-
-  return (
-    <div>
-      <h2 style={s.pageTitle}>{editing ? "Editar ruta" : "Nueva ruta"}</h2>
-      {msg && <div style={s.msgBox}>{msg}</div>}
-      <div style={s.card}>
-        <form onSubmit={save} style={s.formGrid}>
-          {[
-            { key:"numero",   label:"Número",      placeholder:"3" },
-            { key:"nombre",   label:"Nombre",       placeholder:"Centro – Lorenzo" },
-            { key:"origen",   label:"Origen",       placeholder:"Terminal Pasto" },
-            { key:"destino",  label:"Destino",      placeholder:"Lorenzo" },
-            { key:"tarifa",   label:"Tarifa",       placeholder:"2800" },
-            { key:"colorHex", label:"Color (hex)",  placeholder:"1D9E75" },
-          ].map(f => (
-            <div key={f.key} style={{ display:"flex", flexDirection:"column", gap:4 }}>
-              <label style={s.label}>{f.label}</label>
-              <input style={s.input} value={form[f.key]}
-                onChange={e=>setF(f.key, e.target.value)}
-                placeholder={f.placeholder} required />
-            </div>
-          ))}
-          {editing && (
-            <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
-              <label style={s.label}>Estado</label>
-              <select style={s.input} value={form.estado} onChange={e=>setF("estado", e.target.value)}>
-                {ESTADOS.map(e => <option key={e} value={e}>{e}</option>)}
-              </select>
-            </div>
-          )}
-          <div style={{ display:"flex", gap:8, alignItems:"flex-end" }}>
-            <button type="submit" style={s.btnPrimary}>
-              {editing ? "💾 Guardar" : "➕ Crear ruta"}
-            </button>
-            {editing && (
-              <button type="button" style={s.btnOutline}
-                onClick={() => { setEditing(null); setForm({ numero:"",nombre:"",origen:"",destino:"",tarifa:"2800",colorHex:"1D9E75",estado:"ACTIVA" }); }}>
-                Cancelar
-              </button>
-            )}
-          </div>
-        </form>
-      </div>
-
-      <h2 style={s.pageTitle}>Todas las rutas ({rutas.length})</h2>
-      <div style={s.card}>
-        <table style={s.table}>
-          <thead><tr>
-            {["#","Nombre","Origen → Destino","Paradas","Estado","Viajes","Acciones"].map(h => <th key={h} style={s.th}>{h}</th>)}
-          </tr></thead>
-          <tbody>
-            {rutas.map((r,i) => (
-              <tr key={r.id} style={{ background: i%2===0 ? C.bg : C.white }}>
-                <td style={s.td}>
-                  <span style={{ ...s.badge, background:`#${r.colorHex}20`, color:`#${r.colorHex}` }}>R{r.numero}</span>
-                </td>
-                <td style={s.td}>{r.nombre}</td>
-                <td style={s.td}>{r.origen} → {r.destino}</td>
-                <td style={s.td}>{r.paradas?.length || 0}</td>
-                <td style={s.td}>
-                  <span style={{ ...s.badge, background: estadoColor[r.estado]+"20", color: estadoColor[r.estado] }}>{r.estado}</span>
-                </td>
-                <td style={s.td}>{r._count?.viajes || 0}</td>
-                <td style={s.td}>
-                  <button style={s.btnSm} onClick={() => editRuta(r)}>✏️</button>
-                  {r.estado !== "INACTIVA" && (
-                    <button style={{ ...s.btnSm, color:C.error }} onClick={() => deactivate(r.id)}>🗑️</button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
+  const [rutas,setRutas]=useState([]);const [form,setForm]=useState({numero:"",nombre:"",origen:"",destino:"",tarifa:"2800",colorHex:"0D7A5F",estado:"ACTIVA"});const [editing,setEditing]=useState(null);const [msg,setMsg]=useState("");
+  const load=useCallback(()=>{api(token).get("/admin/rutas").then(r=>setRutas(r.data.data)).catch(console.error);},[token]);useEffect(()=>{load();},[load]);
+  const setF=(k,v)=>setForm(f=>({...f,[k]:v}));
+  const save=async(e)=>{e.preventDefault();try{if(editing){await api(token).put("/admin/rutas/"+editing,form);setMsg("Actualizada");}else{await api(token).post("/admin/rutas",form);setMsg("Creada");}setForm({numero:"",nombre:"",origen:"",destino:"",tarifa:"2800",colorHex:"0D7A5F",estado:"ACTIVA"});setEditing(null);load();}catch(err){setMsg(err.response?.data?.error||"Error");}setTimeout(()=>setMsg(""),3000);};
+  const deactivate=async(id)=>{if(!window.confirm("Desactivar?"))return;await api(token).delete("/admin/rutas/"+id);load();};
+  const editRuta=(r)=>{setEditing(r.id);setForm({numero:r.numero,nombre:r.nombre,origen:r.origen,destino:r.destino,tarifa:String(r.tarifa),colorHex:r.colorHex,estado:r.estado});};
+  const ESTADOS=["ACTIVA","DEMORADA","SUSPENDIDA","INACTIVA"];const estadoColor={ACTIVA:C.accent,DEMORADA:C.warning,SUSPENDIDA:C.error,INACTIVA:C.muted};
+  return(<div><h2 style={s.pageTitle}>{editing?"Editar ruta":"Nueva ruta"}</h2>{msg&&<div style={s.msgBox}>{msg}</div>}<div style={s.card}><form onSubmit={save} style={s.formGrid}>{[{key:"numero",label:"Número",placeholder:"3"},{key:"nombre",label:"Nombre",placeholder:"Centro – Lorenzo"},{key:"origen",label:"Origen",placeholder:"Terminal"},{key:"destino",label:"Destino",placeholder:"Lorenzo"},{key:"tarifa",label:"Tarifa",placeholder:"2800"},{key:"colorHex",label:"Color",placeholder:"0D7A5F"}].map(f=>(<div key={f.key}><label style={s.label}>{f.label}</label><input style={s.input} value={form[f.key]} onChange={e=>setF(f.key,e.target.value)} placeholder={f.placeholder} required/></div>))}{editing&&<div><label style={s.label}>Estado</label><select style={s.input} value={form.estado} onChange={e=>setF("estado",e.target.value)}>{ESTADOS.map(e=><option key={e} value={e}>{e}</option>)}</select></div>}<div style={{display:"flex",gap:8,alignItems:"flex-end"}}><button type="submit" style={s.btnPrimary}>{editing?"Guardar":"Crear"}</button>{editing&&<button type="button" style={s.btnOutline} onClick={()=>setEditing(null)}>Cancelar</button>}</div></form></div>
+    <h2 style={s.pageTitle}>Rutas ({rutas.length})</h2><div style={s.card}><table style={s.table}><thead><tr>{["N","Nombre","Trayecto","Paradas","Estado","Viajes",""].map(h=><th key={h} style={s.th}>{h}</th>)}</tr></thead><tbody>{rutas.map(r=>(<tr key={r.id}><td style={s.td}><span style={{...s.badge,background:"#"+r.colorHex+"15",color:"#"+r.colorHex}}>R{r.numero}</span></td><td style={s.td}>{r.nombre}</td><td style={s.td}>{r.origen} - {r.destino}</td><td style={s.td}>{r.paradas?.length||0}</td><td style={s.td}><span style={{...s.badge,background:estadoColor[r.estado]+"15",color:estadoColor[r.estado]}}>{r.estado}</span></td><td style={s.td}>{r._count?.viajes||0}</td><td style={s.td}><button style={{...s.btnSm,color:C.primary}} onClick={()=>editRuta(r)}>Editar</button>{r.estado!=="INACTIVA"&&<button style={{...s.btnSm,color:C.error}} onClick={()=>deactivate(r.id)}>Desactivar</button>}</td></tr>))}</tbody></table></div></div>);
 }
 
-/* ── Usuarios ────────────────────────────────────── */
 function Usuarios({ token }) {
-  const [usuarios, setUsuarios] = useState([]);
-  const [msg, setMsg]           = useState("");
-  const [showModal, setShowModal] = useState(false);
-  const [form, setForm]         = useState({ nombre:"", correo:"", password:"", rol:"PASAJERO" });
-  const [saving, setSaving]     = useState(false);
-  const [busqueda, setBusqueda] = useState("");
-
-  const load = useCallback(() => {
-    api(token).get("/admin/usuarios").then(r => setUsuarios(r.data.data)).catch(console.error);
-  }, [token]);
-  useEffect(() => { load(); }, [load]);
-
-  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(""), 3000); };
-
-  const crearUsuario = async (e) => {
-    e.preventDefault(); setSaving(true);
-    try {
-      await api(token).post("/admin/usuarios", form);
-      flash("✅ Usuario creado");
-      setShowModal(false);
-      setForm({ nombre:"", correo:"", password:"", rol:"PASAJERO" });
-      load();
-    } catch(err) { flash("❌ " + (err.response?.data?.error || "Error")); }
-    finally { setSaving(false); }
-  };
-
-  const toggleBloqueo = async (u) => {
-    const accion = u.bloqueado ? "desbloquear" : "bloquear";
-    if (!window.confirm(`¿${accion.charAt(0).toUpperCase()+accion.slice(1)} a ${u.nombre}?`)) return;
-    try {
-      await api(token).put(`/admin/usuarios/${u.id}`, { bloqueado: !u.bloqueado });
-      flash(`✅ Usuario ${accion}do`);
-      load();
-    } catch(err) { flash("❌ Error al actualizar usuario"); }
-  };
-
-  const eliminarUsuario = async (u) => {
-    if (!window.confirm(`¿Eliminar permanentemente a ${u.nombre}? Esta acción no se puede deshacer.`)) return;
-    try {
-      await api(token).delete(`/admin/usuarios/${u.id}`);
-      flash("✅ Usuario eliminado");
-      load();
-    } catch(err) { flash("❌ " + (err.response?.data?.error || "Error")); }
-  };
-
-  const filtrados = usuarios.filter(u =>
-    u.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-    u.correo.toLowerCase().includes(busqueda.toLowerCase())
-  );
-
-  return (
-    <div>
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
-        <h2 style={{ ...s.pageTitle, marginBottom:0 }}>Usuarios ({usuarios.length})</h2>
-        <button style={s.btnPrimary} onClick={() => setShowModal(true)}>➕ Nuevo usuario</button>
-      </div>
-
-      {msg && <div style={s.msgBox}>{msg}</div>}
-
-      <div style={{ marginBottom:12 }}>
-        <input style={{ ...s.input, maxWidth:320 }} value={busqueda}
-          onChange={e => setBusqueda(e.target.value)}
-          placeholder="🔍 Buscar por nombre o correo…" />
-      </div>
-
-      <div style={s.card}>
-        <table style={s.table}>
-          <thead><tr>
-            {["Nombre","Correo","Rol","Estado","Viajes","Favoritas","Registro","Acciones"].map(h => <th key={h} style={s.th}>{h}</th>)}
-          </tr></thead>
-          <tbody>
-            {filtrados.map((u,i) => (
-              <tr key={u.id} style={{ background: i%2===0 ? C.bg : C.white,
-                opacity: u.bloqueado ? 0.6 : 1 }}>
-                <td style={s.td}>{u.nombre}</td>
-                <td style={s.td}>{u.correo}</td>
-                <td style={s.td}>
-                  <span style={{ ...s.badge,
-                    background: u.rol==="ADMINISTRADOR" ? C.light : "#EEE",
-                    color: u.rol==="ADMINISTRADOR" ? C.dark : C.gray }}>
-                    {u.rol}
-                  </span>
-                </td>
-                <td style={s.td}>
-                  <span style={{ ...s.badge,
-                    background: u.bloqueado ? C.error+"20" : C.primary+"20",
-                    color: u.bloqueado ? C.error : C.primary }}>
-                    {u.bloqueado ? "🔒 Bloqueado" : "✅ Activo"}
-                  </span>
-                </td>
-                <td style={s.td}>{u._count?.viajes||0}</td>
-                <td style={s.td}>{u._count?.favoritas||0}</td>
-                <td style={s.td}>{new Date(u.createdAt).toLocaleDateString("es-CO")}</td>
-                <td style={s.td}>
-                  <button style={{ ...s.btnSm, color: u.bloqueado ? C.primary : C.warning }}
-                    title={u.bloqueado ? "Desbloquear" : "Bloquear"}
-                    onClick={() => toggleBloqueo(u)}>
-                    {u.bloqueado ? "🔓" : "🔒"}
-                  </button>
-                  <button style={{ ...s.btnSm, color:C.error }}
-                    title="Eliminar usuario"
-                    onClick={() => eliminarUsuario(u)}>🗑️</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Modal crear usuario */}
-      {showModal && (
-        <div style={s.modalOverlay}>
-          <div style={s.modalBox}>
-            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
-              <h3 style={{ fontSize:18, fontWeight:"700", color:C.dark }}>➕ Nuevo Usuario</h3>
-              <button style={{ background:"none", fontSize:22, color:C.gray }}
-                onClick={() => setShowModal(false)}>✕</button>
-            </div>
-            <form onSubmit={crearUsuario} style={{ display:"flex", flexDirection:"column", gap:12 }}>
-              {[
-                { k:"nombre",   l:"Nombre",      t:"text",     ph:"Juan Pérez" },
-                { k:"correo",   l:"Correo",       t:"email",    ph:"juan@email.com" },
-                { k:"password", l:"Contraseña",   t:"password", ph:"Mínimo 6 caracteres" },
-              ].map(f => (
-                <div key={f.k}>
-                  <label style={s.label}>{f.l}</label>
-                  <input style={s.input} type={f.t} value={form[f.k]}
-                    onChange={e => setForm(x => ({...x,[f.k]:e.target.value}))}
-                    placeholder={f.ph} required />
-                </div>
-              ))}
-              <div>
-                <label style={s.label}>Rol</label>
-                <select style={s.input} value={form.rol}
-                  onChange={e => setForm(x => ({...x, rol:e.target.value}))}>
-                  <option value="PASAJERO">PASAJERO</option>
-                  <option value="ADMINISTRADOR">ADMINISTRADOR</option>
-                </select>
-              </div>
-              <div style={{ display:"flex", gap:10, marginTop:8 }}>
-                <button type="submit" style={s.btnPrimary} disabled={saving}>
-                  {saving ? "Creando…" : "Crear usuario"}
-                </button>
-                <button type="button" style={s.btnOutline} onClick={() => setShowModal(false)}>
-                  Cancelar
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  const [usuarios,setUsuarios]=useState([]);const [msg,setMsg]=useState("");const [showModal,setShowModal]=useState(false);const [form,setForm]=useState({nombre:"",correo:"",password:"",rol:"PASAJERO"});const [saving,setSaving]=useState(false);const [busqueda,setBusqueda]=useState("");
+  const load=useCallback(()=>{api(token).get("/admin/usuarios").then(r=>setUsuarios(r.data.data)).catch(console.error);},[token]);useEffect(()=>{load();},[load]);
+  const flash=(m)=>{setMsg(m);setTimeout(()=>setMsg(""),3000);};
+  const crearUsuario=async(e)=>{e.preventDefault();setSaving(true);try{await api(token).post("/admin/usuarios",form);flash("Creado");setShowModal(false);setForm({nombre:"",correo:"",password:"",rol:"PASAJERO"});load();}catch(err){flash(err.response?.data?.error||"Error");}finally{setSaving(false);}};
+  const toggleBloqueo=async(u)=>{try{await api(token).put("/admin/usuarios/"+u.id,{bloqueado:!u.bloqueado});flash("Actualizado");load();}catch{flash("Error");}};
+  const eliminarUsuario=async(u)=>{if(!window.confirm("Eliminar a "+u.nombre+"?"))return;try{await api(token).delete("/admin/usuarios/"+u.id);flash("Eliminado");load();}catch(err){flash(err.response?.data?.error||"Error");}};
+  const filtrados=usuarios.filter(u=>u.nombre.toLowerCase().includes(busqueda.toLowerCase())||u.correo.toLowerCase().includes(busqueda.toLowerCase()));
+  return(<div><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}><h2 style={s.pageTitle}>Usuarios ({usuarios.length})</h2><button style={s.btnPrimary} onClick={()=>setShowModal(true)}>Nuevo usuario</button></div>{msg&&<div style={s.msgBox}>{msg}</div>}<div style={{marginBottom:14}}><input style={{...s.input,maxWidth:320}} value={busqueda} onChange={e=>setBusqueda(e.target.value)} placeholder="Buscar..."/></div>
+    <div style={s.card}><table style={s.table}><thead><tr>{["Nombre","Correo","Rol","Estado","Viajes","Registro","Acciones"].map(h=><th key={h} style={s.th}>{h}</th>)}</tr></thead><tbody>{filtrados.map(u=>(<tr key={u.id} style={{opacity:u.bloqueado?0.5:1}}><td style={s.td}>{u.nombre}</td><td style={s.td}>{u.correo}</td><td style={s.td}><span style={{...s.badge,background:u.rol==="ADMINISTRADOR"?C.light:"#F3F4F6",color:u.rol==="ADMINISTRADOR"?C.dark:C.gray}}>{u.rol}</span></td><td style={s.td}><span style={{...s.badge,background:u.bloqueado?C.error+"12":C.accent+"12",color:u.bloqueado?C.error:C.accent}}>{u.bloqueado?"Bloqueado":"Activo"}</span></td><td style={s.td}>{u._count?.viajes||0}</td><td style={s.td}>{new Date(u.createdAt).toLocaleDateString("es-CO")}</td><td style={s.td}><button style={{...s.btnSm,color:u.bloqueado?C.accent:C.warning}} onClick={()=>toggleBloqueo(u)}>{u.bloqueado?"Desbloquear":"Bloquear"}</button><button style={{...s.btnSm,color:C.error}} onClick={()=>eliminarUsuario(u)}>Eliminar</button></td></tr>))}</tbody></table></div>
+    {showModal&&(<div style={s.modalOverlay}><div style={s.modalBox}><h3 style={{fontSize:16,fontWeight:"700",marginBottom:16}}>Nuevo usuario</h3><form onSubmit={crearUsuario} style={{display:"flex",flexDirection:"column",gap:12}}><div><label style={s.label}>Nombre</label><input style={s.input} value={form.nombre} onChange={e=>setForm(x=>({...x,nombre:e.target.value}))} required/></div><div><label style={s.label}>Correo</label><input style={s.input} type="email" value={form.correo} onChange={e=>setForm(x=>({...x,correo:e.target.value}))} required/></div><div><label style={s.label}>Contraseña</label><input style={s.input} type="password" value={form.password} onChange={e=>setForm(x=>({...x,password:e.target.value}))} required/></div><div><label style={s.label}>Rol</label><select style={s.input} value={form.rol} onChange={e=>setForm(x=>({...x,rol:e.target.value}))}><option value="PASAJERO">Pasajero</option><option value="ADMINISTRADOR">Administrador</option></select></div><div style={{display:"flex",gap:8}}><button type="submit" style={s.btnPrimary} disabled={saving}>{saving?"...":"Crear"}</button><button type="button" style={s.btnOutline} onClick={()=>setShowModal(false)}>Cancelar</button></div></form></div></div>)}</div>);
 }
 
-/* ── Quejas ──────────────────────────────────────── */
 function Quejas({ token }) {
-  const [quejas, setQuejas]   = useState([]);
-  const [rutas, setRutas]     = useState([]);
-  const [msg, setMsg]         = useState("");
-  const [filtroEstado, setFiltroEstado] = useState("TODAS");
-  const [showModal, setShowModal] = useState(false);
-  const [form, setForm]       = useState({ rutaId:"", tipo:"OTRO", descripcion:"" });
-  const [saving, setSaving]   = useState(false);
-
-  const load = useCallback(() => {
-    api(token).get("/admin/quejas").then(r => setQuejas(r.data.data)).catch(console.error);
-    api(token).get("/admin/rutas").then(r => setRutas(r.data.data)).catch(console.error);
-  }, [token]);
-  useEffect(() => { load(); }, [load]);
-
-  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(""), 3000); };
-
-  const cambiarEstado = async (id, estado) => {
-    try {
-      await api(token).put(`/admin/quejas/${id}`, { estado });
-      flash("✅ Estado actualizado");
-      load();
-    } catch { flash("❌ Error al actualizar"); }
-  };
-
-  const enviarQueja = async (e) => {
-    e.preventDefault(); setSaving(true);
-    try {
-      await api(token).post("/quejas", form);
-      flash("✅ Queja enviada");
-      setShowModal(false);
-      setForm({ rutaId:"", tipo:"OTRO", descripcion:"" });
-      load();
-    } catch(err) { flash("❌ " + (err.response?.data?.error || "Error")); }
-    finally { setSaving(false); }
-  };
-
-  const TIPOS = ["CONDUCTOR","VEHICULO","RETRASO","RUTA","OTRO"];
-  const ESTADOS_QUEJA = ["PENDIENTE","EN_REVISION","RESUELTA"];
-  const estadoQuejaColor = { PENDIENTE:C.warning, EN_REVISION:C.info, RESUELTA:C.primary };
-  const tipoIcon = { CONDUCTOR:"👤", VEHICULO:"🚌", RETRASO:"⏰", RUTA:"🗺️", OTRO:"📝" };
-
-  const filtradas = filtroEstado === "TODAS"
-    ? quejas
-    : quejas.filter(q => q.estado === filtroEstado);
-
-  const conteo = ESTADOS_QUEJA.reduce((acc, e) => {
-    acc[e] = quejas.filter(q => q.estado === e).length;
-    return acc;
-  }, {});
-
-  return (
-    <div>
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
-        <h2 style={{ ...s.pageTitle, marginBottom:0 }}>Quejas y Reportes ({quejas.length})</h2>
-        <button style={s.btnPrimary} onClick={() => setShowModal(true)}>📣 Nueva queja</button>
-      </div>
-
-      {msg && <div style={s.msgBox}>{msg}</div>}
-
-      {/* Resumen */}
-      <div style={{ display:"flex", gap:12, marginBottom:16 }}>
-        {[{ label:"Pendientes", estado:"PENDIENTE", color:C.warning },
-          { label:"En revisión", estado:"EN_REVISION", color:C.info },
-          { label:"Resueltas",  estado:"RESUELTA",    color:C.primary }].map(x => (
-          <div key={x.estado} style={{ ...s.statCard, flex:1, cursor:"pointer",
-            border: filtroEstado===x.estado ? `2px solid ${x.color}` : `1px solid ${C.border}` }}
-            onClick={() => setFiltroEstado(filtroEstado===x.estado ? "TODAS" : x.estado)}>
-            <div style={{ width:12, height:12, borderRadius:"50%", background:x.color }} />
-            <div>
-              <p style={{ ...s.statNum, fontSize:22, color:x.color }}>{conteo[x.estado]||0}</p>
-              <p style={s.statLabel}>{x.label}</p>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Filtro */}
-      <div style={{ display:"flex", gap:8, marginBottom:12 }}>
-        {["TODAS",...ESTADOS_QUEJA].map(e => (
-          <button key={e}
-            style={{ ...s.chipBtn,
-              background: filtroEstado===e ? C.primary : C.white,
-              color: filtroEstado===e ? C.white : C.text,
-              border:`1px solid ${C.border}` }}
-            onClick={() => setFiltroEstado(e)}>
-            {e}
-          </button>
-        ))}
-      </div>
-
-      <div style={s.card}>
-        {filtradas.length === 0 ? (
-          <p style={{ textAlign:"center", color:C.gray, padding:32 }}>No hay quejas en este estado</p>
-        ) : (
-          <table style={s.table}>
-            <thead><tr>
-              {["Fecha","Usuario","Ruta","Tipo","Descripción","Estado","Acción"].map(h => <th key={h} style={s.th}>{h}</th>)}
-            </tr></thead>
-            <tbody>
-              {filtradas.map((q,i) => (
-                <tr key={q.id} style={{ background: i%2===0 ? C.bg : C.white }}>
-                  <td style={s.td}>{new Date(q.createdAt).toLocaleDateString("es-CO")}</td>
-                  <td style={s.td}>{q.usuario?.nombre || "—"}</td>
-                  <td style={s.td}>
-                    <span style={{ ...s.badge, background:C.light, color:C.dark }}>
-                      R{q.ruta?.numero} — {q.ruta?.nombre}
-                    </span>
-                  </td>
-                  <td style={s.td}>
-                    <span style={{ fontSize:16 }}>{tipoIcon[q.tipo]}</span>{" "}
-                    <span style={{ fontSize:12 }}>{q.tipo}</span>
-                  </td>
-                  <td style={{ ...s.td, maxWidth:220 }}>
-                    <span style={{ fontSize:12 }}>{q.descripcion}</span>
-                  </td>
-                  <td style={s.td}>
-                    <span style={{ ...s.badge,
-                      background: estadoQuejaColor[q.estado]+"20",
-                      color: estadoQuejaColor[q.estado] }}>
-                      {q.estado}
-                    </span>
-                  </td>
-                  <td style={s.td}>
-                    <select style={{ ...s.input, padding:"4px 8px", fontSize:12, width:"auto" }}
-                      value={q.estado}
-                      onChange={e => cambiarEstado(q.id, e.target.value)}>
-                      {ESTADOS_QUEJA.map(e => <option key={e} value={e}>{e}</option>)}
-                    </select>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {/* Modal nueva queja */}
-      {showModal && (
-        <div style={s.modalOverlay}>
-          <div style={s.modalBox}>
-            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
-              <h3 style={{ fontSize:18, fontWeight:"700", color:C.dark }}>📣 Reportar queja</h3>
-              <button style={{ background:"none", fontSize:22, color:C.gray }}
-                onClick={() => setShowModal(false)}>✕</button>
-            </div>
-            <form onSubmit={enviarQueja} style={{ display:"flex", flexDirection:"column", gap:14 }}>
-              <div>
-                <label style={s.label}>Ruta afectada</label>
-                <select style={s.input} value={form.rutaId}
-                  onChange={e => setForm(f => ({...f, rutaId:e.target.value}))} required>
-                  <option value="">Selecciona una ruta…</option>
-                  {rutas.map(r => (
-                    <option key={r.id} value={r.id}>R{r.numero} — {r.nombre}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label style={s.label}>Tipo de queja</label>
-                <select style={s.input} value={form.tipo}
-                  onChange={e => setForm(f => ({...f, tipo:e.target.value}))}>
-                  {TIPOS.map(t => (
-                    <option key={t} value={t}>{tipoIcon[t]} {t}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label style={s.label}>Descripción</label>
-                <textarea style={{ ...s.input, height:100, resize:"vertical" }}
-                  value={form.descripcion}
-                  onChange={e => setForm(f => ({...f, descripcion:e.target.value}))}
-                  placeholder="Describe lo que observaste…" required />
-              </div>
-              <div style={{ display:"flex", gap:10 }}>
-                <button type="submit" style={s.btnPrimary} disabled={saving}>
-                  {saving ? "Enviando…" : "📣 Enviar queja"}
-                </button>
-                <button type="button" style={s.btnOutline} onClick={() => setShowModal(false)}>
-                  Cancelar
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  const [quejas,setQuejas]=useState([]);const [rutas,setRutas]=useState([]);const [msg,setMsg]=useState("");const [filtro,setFiltro]=useState("TODAS");const [showModal,setShowModal]=useState(false);const [form,setForm]=useState({rutaId:"",tipo:"OTRO",descripcion:""});const [saving,setSaving]=useState(false);
+  const load=useCallback(()=>{api(token).get("/admin/quejas").then(r=>setQuejas(r.data.data)).catch(console.error);api(token).get("/admin/rutas").then(r=>setRutas(r.data.data)).catch(console.error);},[token]);useEffect(()=>{load();},[load]);
+  const flash=(m)=>{setMsg(m);setTimeout(()=>setMsg(""),3000);};
+  const cambiarEstado=async(id,estado)=>{try{await api(token).put("/admin/quejas/"+id,{estado});flash("Actualizado");load();}catch{flash("Error");}};
+  const enviarQueja=async(e)=>{e.preventDefault();setSaving(true);try{await api(token).post("/quejas",form);flash("Registrada");setShowModal(false);setForm({rutaId:"",tipo:"OTRO",descripcion:""});load();}catch(err){flash(err.response?.data?.error||"Error");}finally{setSaving(false);}};
+  const TIPOS=["CONDUCTOR","VEHICULO","RETRASO","RUTA","OTRO"];const EST=["PENDIENTE","EN_REVISION","RESUELTA"];const estColor={PENDIENTE:C.warning,EN_REVISION:C.info,RESUELTA:C.accent};const filtradas=filtro==="TODAS"?quejas:quejas.filter(q=>q.estado===filtro);
+  return(<div><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}><h2 style={s.pageTitle}>Quejas ({quejas.length})</h2><button style={s.btnPrimary} onClick={()=>setShowModal(true)}>Registrar</button></div>{msg&&<div style={s.msgBox}>{msg}</div>}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:14,marginBottom:20}}>{[{l:"Pendientes",e:"PENDIENTE",c:C.warning},{l:"En revisión",e:"EN_REVISION",c:C.info},{l:"Resueltas",e:"RESUELTA",c:C.accent}].map(x=>(<div key={x.e} style={{...s.statCard,cursor:"pointer",border:filtro===x.e?"2px solid "+x.c:"1px solid "+C.border}} onClick={()=>setFiltro(filtro===x.e?"TODAS":x.e)}><p style={{fontSize:24,fontWeight:"800",color:x.c}}>{quejas.filter(q=>q.estado===x.e).length}</p><p style={{fontSize:12,color:C.muted}}>{x.l}</p></div>))}</div>
+    <div style={s.card}>{!filtradas.length?<p style={{textAlign:"center",color:C.muted,padding:32}}>Sin quejas</p>:<table style={s.table}><thead><tr>{["Fecha","Usuario","Ruta","Tipo","Descripción","Estado","Acción"].map(h=><th key={h} style={s.th}>{h}</th>)}</tr></thead><tbody>{filtradas.map(q=>(<tr key={q.id}><td style={s.td}>{new Date(q.createdAt).toLocaleDateString("es-CO")}</td><td style={s.td}>{q.usuario?.nombre||"-"}</td><td style={s.td}>R{q.ruta?.numero}</td><td style={s.td}>{q.tipo}</td><td style={{...s.td,maxWidth:180,fontSize:12}}>{q.descripcion}</td><td style={s.td}><span style={{...s.badge,background:estColor[q.estado]+"15",color:estColor[q.estado]}}>{q.estado}</span></td><td style={s.td}><select style={{...s.input,padding:"4px 6px",fontSize:11,width:"auto"}} value={q.estado} onChange={e=>cambiarEstado(q.id,e.target.value)}>{EST.map(e=><option key={e} value={e}>{e}</option>)}</select></td></tr>))}</tbody></table>}</div>
+    {showModal&&(<div style={s.modalOverlay}><div style={s.modalBox}><h3 style={{fontSize:16,fontWeight:"700",marginBottom:16}}>Registrar queja</h3><form onSubmit={enviarQueja} style={{display:"flex",flexDirection:"column",gap:12}}><div><label style={s.label}>Ruta</label><select style={s.input} value={form.rutaId} onChange={e=>setForm(f=>({...f,rutaId:e.target.value}))} required><option value="">Seleccionar...</option>{rutas.map(r=><option key={r.id} value={r.id}>R{r.numero} - {r.nombre}</option>)}</select></div><div><label style={s.label}>Tipo</label><select style={s.input} value={form.tipo} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))}>{TIPOS.map(t=><option key={t} value={t}>{t}</option>)}</select></div><div><label style={s.label}>Descripción</label><textarea style={{...s.input,height:80}} value={form.descripcion} onChange={e=>setForm(f=>({...f,descripcion:e.target.value}))} required/></div><div style={{display:"flex",gap:8}}><button type="submit" style={s.btnPrimary} disabled={saving}>{saving?"...":"Enviar"}</button><button type="button" style={s.btnOutline} onClick={()=>setShowModal(false)}>Cancelar</button></div></form></div></div>)}</div>);
 }
 
-/* ── Auditoría ───────────────────────────────────── */
 function Auditoria({ token }) {
-  const [logs, setLogs] = useState([]);
-  useEffect(() => {
-    api(token).get("/admin/auditoria").then(r => setLogs(r.data.data)).catch(console.error);
-  }, [token]);
-  return (
-    <div>
-      <h2 style={s.pageTitle}>Auditoría ({logs.length} registros)</h2>
-      <div style={s.card}>
-        <table style={s.table}>
-          <thead><tr>
-            {["Fecha","Usuario","Acción","Detalle"].map(h=><th key={h} style={s.th}>{h}</th>)}
-          </tr></thead>
-          <tbody>
-            {logs.map((l,i) => (
-              <tr key={l.id} style={{ background: i%2===0 ? C.bg : C.white }}>
-                <td style={s.td}>{new Date(l.createdAt).toLocaleString("es-CO")}</td>
-                <td style={s.td}>{l.usuario?.nombre || "—"}</td>
-                <td style={s.td}><span style={s.badge}>{l.accion}</span></td>
-                <td style={s.td}>{l.detalle}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
+  const [logs,setLogs]=useState([]);useEffect(()=>{api(token).get("/admin/auditoria").then(r=>setLogs(r.data.data)).catch(console.error);},[token]);
+  return(<div><h2 style={s.pageTitle}>Auditoría</h2><p style={{color:C.gray,fontSize:13,marginTop:-12,marginBottom:20}}>{logs.length} registros</p><div style={s.card}><table style={s.table}><thead><tr>{["Fecha","Usuario","Acción","Detalle"].map(h=><th key={h} style={s.th}>{h}</th>)}</tr></thead><tbody>{logs.map(l=>(<tr key={l.id}><td style={s.td}>{new Date(l.createdAt).toLocaleString("es-CO")}</td><td style={s.td}>{l.usuario?.nombre||"Sistema"}</td><td style={s.td}><span style={s.badge}>{l.accion}</span></td><td style={s.td}>{l.detalle}</td></tr>))}</tbody></table></div></div>);
 }
 
-/* ── Spinner ─────────────────────────────────────── */
-function Spinner() {
-  return (
-    <div style={{ display:"flex", justifyContent:"center", padding:40 }}>
-      <div style={{ width:40, height:40, border:`4px solid ${C.light}`,
-        borderTopColor:C.primary, borderRadius:"50%",
-        animation:"spin 0.8s linear infinite" }} />
-    </div>
-  );
-}
+function Spinner(){return(<div style={{display:"flex",justifyContent:"center",padding:60}}><div style={{width:36,height:36,border:"3px solid "+C.border,borderTopColor:C.primary,borderRadius:"50%",animation:"spin 0.7s linear infinite"}}/></div>);}
 
-/* ── App Root ────────────────────────────────────── */
 export default function App() {
-  const [token,   setToken]   = useState(localStorage.getItem("token") || "");
-  const [usuario, setUsuario] = useState(null);
-  const [active,  setActive]  = useState("dashboard");
-
-  const handleLogin  = (tk, usr) => { setToken(tk); setUsuario(usr); localStorage.setItem("token", tk); };
-  const handleLogout = () => { setToken(""); setUsuario(null); localStorage.removeItem("token"); };
-
-  if (!token) return <Login onLogin={handleLogin} />;
-
-  const pages = {
-    dashboard: <Dashboard token={token} />,
-    mapa:      <MapaRutas token={token} />,
-    rutas:     <RutasManager token={token} />,
-    usuarios:  <Usuarios token={token} />,
-    quejas:    <Quejas token={token} />,
-    auditoria: <Auditoria token={token} />,
-  };
-
-  return (
-    <div style={s.appLayout}>
-      <style>{`
-        * { box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
-        @keyframes spin { to { transform:rotate(360deg); } }
-        button { cursor:pointer; border:none; outline:none; }
-        input, select, textarea { outline:none; }
-        table { border-collapse:collapse; width:100%; }
-        ::-webkit-scrollbar { width:6px; }
-        ::-webkit-scrollbar-thumb { background:${C.pale}; border-radius:3px; }
-      `}</style>
-      <Sidebar active={active} setActive={setActive} onLogout={handleLogout} />
-      <main style={s.mainContent}>
-        <div style={s.topBar}>
-          <span style={s.topBarTitle}>
-            {active.charAt(0).toUpperCase() + active.slice(1)}
-          </span>
-          <span style={s.topBarUser}>👤 {usuario?.nombre || "Admin"}</span>
-        </div>
-        <div style={s.pageContent}>{pages[active]}</div>
-      </main>
-    </div>
-  );
+  const [token,setToken]=useState(localStorage.getItem("token")||"");const [usuario,setUsuario]=useState(null);const [active,setActive]=useState("dashboard");
+  const handleLogin=(tk,usr)=>{setToken(tk);setUsuario(usr);localStorage.setItem("token",tk);};
+  const handleLogout=()=>{setToken("");setUsuario(null);localStorage.removeItem("token");};
+  if(!token)return <Login onLogin={handleLogin}/>;
+  const pages={dashboard:<Dashboard token={token}/>,mapa:<MapaRutas token={token}/>,rutas:<RutasManager token={token}/>,usuarios:<Usuarios token={token}/>,quejas:<Quejas token={token}/>,auditoria:<Auditoria token={token}/>};
+  const titles={dashboard:"Panel de Control",mapa:"Mapa de Rutas",rutas:"Gestión de Rutas",usuarios:"Usuarios",quejas:"Quejas",auditoria:"Auditoría"};
+  return(<div style={s.appLayout}><style>{`@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');*{box-sizing:border-box;margin:0;padding:0;font-family:'Inter',-apple-system,sans-serif;}@keyframes spin{to{transform:rotate(360deg);}}@keyframes fadeIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}button{cursor:pointer;border:none;outline:none;transition:all 0.15s;}button:hover{opacity:0.85;}input,select,textarea{outline:none;transition:border-color 0.2s,box-shadow 0.2s;}input:focus,select:focus,textarea:focus{border-color:${C.primary};box-shadow:0 0 0 3px ${C.primary}15;}table{border-collapse:separate;border-spacing:0;width:100%;}tbody tr:hover{background:${C.bg}!important;}::-webkit-scrollbar{width:5px;}::-webkit-scrollbar-thumb{background:${C.border};border-radius:3px;}`}</style>
+    <Sidebar active={active} setActive={setActive} onLogout={handleLogout} usuario={usuario}/>
+    <main style={s.mainContent}><div style={s.topBar}><span style={s.topBarTitle}>{titles[active]}</span><span style={{fontSize:12,color:C.muted}}>{new Date().toLocaleDateString("es-CO",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}</span></div><div style={s.pageContent}>{pages[active]}</div></main>
+  </div>);
 }
 
-/* ── Styles ──────────────────────────────────────── */
-const s = {
-  loginPage:    { minHeight:"100vh", display:"flex", alignItems:"center", justifyContent:"center", background:C.bg },
-  loginCard:    { background:C.white, borderRadius:16, padding:40, width:380, boxShadow:"0 8px 32px rgba(0,0,0,0.10)" },
-  loginHeader:  { textAlign:"center", marginBottom:28 },
-  loginTitle:   { fontSize:28, fontWeight:"700", color:C.dark, margin:"8px 0 4px" },
-  loginSub:     { fontSize:13, color:C.gray },
-  label:        { fontSize:11, fontWeight:"600", color:C.gray, textTransform:"uppercase", letterSpacing:"0.05em", display:"block", marginBottom:4 },
-  input:        { padding:"10px 12px", borderRadius:8, border:`1px solid ${C.border}`, fontSize:14, color:C.text, background:"#F8F8F8", width:"100%" },
-  btnPrimary:   { padding:"11px 20px", background:C.primary, color:C.white, borderRadius:10, fontSize:14, fontWeight:"600" },
-  btnOutline:   { padding:"11px 20px", background:"transparent", color:C.primary, borderRadius:10, fontSize:14, fontWeight:"600", border:`1px solid ${C.primary}` },
-  btnSm:        { padding:"5px 10px", background:"transparent", fontSize:16, borderRadius:6 },
-  chipBtn:      { padding:"6px 14px", fontSize:12, fontWeight:"600", borderRadius:20, border:`1px solid ${C.border}`, background:C.white, color:C.text },
-  chipBtnActive:{ background:C.primary, color:C.white, border:`1px solid ${C.primary}` },
-  errMsg:       { color:C.error, fontSize:13, textAlign:"center" },
-  appLayout:    { display:"flex", minHeight:"100vh", background:C.bg },
-  sidebar:      { width:220, background:C.dark, display:"flex", flexDirection:"column", padding:"0 0 20px", position:"sticky", top:0, height:"100vh" },
-  sidebarLogo:  { padding:"24px 20px 20px", display:"flex", alignItems:"center", gap:10, borderBottom:`1px solid rgba(255,255,255,0.1)` },
-  sidebarName:  { fontSize:17, fontWeight:"700", color:C.white },
-  navItem:      { display:"flex", alignItems:"center", padding:"12px 20px", background:"transparent", color:"rgba(255,255,255,0.75)", fontSize:14, width:"100%", textAlign:"left" },
-  navItemActive:{ background:"rgba(255,255,255,0.12)", color:C.white, borderLeft:`3px solid #1D9E75` },
-  logoutBtn:    { margin:"0 16px", padding:"10px 16px", background:"rgba(255,255,255,0.08)", color:"rgba(255,255,255,0.6)", borderRadius:8, fontSize:13, width:"calc(100% - 32px)" },
-  mainContent:  { flex:1, display:"flex", flexDirection:"column", overflow:"auto" },
-  topBar:       { background:C.white, padding:"14px 28px", display:"flex", justifyContent:"space-between", alignItems:"center", borderBottom:`1px solid ${C.border}`, position:"sticky", top:0, zIndex:10 },
-  topBarTitle:  { fontSize:18, fontWeight:"600", color:C.dark },
-  topBarUser:   { fontSize:13, color:C.gray },
-  pageContent:  { padding:28 },
-  pageTitle:    { fontSize:20, fontWeight:"700", color:C.dark, marginBottom:16 },
-  statsGrid:    { display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:16, marginBottom:24 },
-  statCard:     { background:C.white, borderRadius:12, padding:"20px 24px", display:"flex", alignItems:"center", gap:16, boxShadow:"0 2px 8px rgba(0,0,0,0.06)", border:`1px solid ${C.border}` },
-  statNum:      { fontSize:28, fontWeight:"700" },
-  statLabel:    { fontSize:12, color:C.gray, marginTop:2 },
-  card:         { background:C.white, borderRadius:12, padding:20, marginBottom:20, boxShadow:"0 2px 8px rgba(0,0,0,0.06)", border:`1px solid ${C.border}` },
-  cardTitle:    { fontSize:15, fontWeight:"600", color:C.dark, marginBottom:14 },
-  formGrid:     { display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:16 },
-  table:        { width:"100%" },
-  th:           { padding:"10px 12px", background:C.dark, color:C.white, fontSize:12, fontWeight:"600", textAlign:"left" },
-  td:           { padding:"10px 12px", fontSize:13, color:C.text, borderBottom:`1px solid ${C.border}` },
-  badge:        { padding:"3px 10px", borderRadius:20, fontSize:11, fontWeight:"600", background:C.light, color:C.dark },
-  msgBox:       { background:C.light, border:`1px solid ${C.primary}`, borderRadius:8, padding:"10px 16px", marginBottom:16, color:C.dark, fontSize:13 },
-  modalOverlay: { position:"fixed", inset:0, background:"rgba(0,0,0,0.5)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:1000 },
-  modalBox:     { background:C.white, borderRadius:16, padding:28, width:"90%", maxWidth:500, boxShadow:"0 16px 48px rgba(0,0,0,0.2)" },
+const s={
+  loginPage:{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"linear-gradient(135deg,#064E3B 0%,#0D7A5F 50%,#10B981 100%)",position:"relative",overflow:"hidden"},
+  loginBg:{position:"absolute",inset:0,background:"url('data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1440 320\"><path fill=\"rgba(255,255,255,0.03)\" d=\"M0,160L48,176C96,192,192,224,288,213.3C384,203,480,149,576,138.7C672,128,768,160,864,181.3C960,203,1056,213,1152,197.3C1248,181,1344,139,1392,117.3L1440,96L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z\"/></svg>') no-repeat bottom/cover"},
+  loginCard:{background:C.white,borderRadius:20,padding:"48px 44px",width:420,boxShadow:"0 24px 64px rgba(0,0,0,0.15)",position:"relative",zIndex:1},
+  loginHeader:{textAlign:"center",marginBottom:36},loginLogo:{width:52,height:52,borderRadius:14,background:"linear-gradient(135deg,#064E3B,#10B981)",color:C.white,display:"inline-flex",alignItems:"center",justifyContent:"center",fontSize:18,fontWeight:"900",marginBottom:14},
+  loginTitle:{fontSize:28,fontWeight:"800",color:C.dark,letterSpacing:"-0.5px"},loginSub:{fontSize:13,color:C.muted,marginTop:4},
+  label:{fontSize:11,fontWeight:"600",color:C.gray,textTransform:"uppercase",letterSpacing:"0.06em",display:"block",marginBottom:6},
+  input:{padding:"11px 14px",borderRadius:10,border:"1.5px solid "+C.border,fontSize:13,color:C.text,background:"#FAFAFA",width:"100%",fontWeight:"500"},
+  btnPrimary:{padding:"11px 22px",background:C.primary,color:C.white,borderRadius:10,fontSize:13,fontWeight:"600"},
+  btnOutline:{padding:"11px 22px",background:"transparent",color:C.primary,borderRadius:10,fontSize:13,fontWeight:"600",border:"1.5px solid "+C.primary},
+  btnSm:{padding:"4px 10px",background:"transparent",fontSize:12,borderRadius:6,fontWeight:"600"},
+  chipBtn:{padding:"7px 16px",fontSize:12,fontWeight:"600",borderRadius:20,border:"1.5px solid "+C.border,background:C.white,color:C.text},
+  chipBtnActive:{background:C.primary,color:C.white,borderColor:C.primary},
+  errMsg:{color:C.error,fontSize:13,textAlign:"center",fontWeight:"500"},
+  appLayout:{display:"flex",minHeight:"100vh",background:C.bg},
+  sidebar:{width:260,background:"linear-gradient(180deg,#064E3B 0%,#053D30 100%)",display:"flex",flexDirection:"column",padding:"0 0 20px",position:"sticky",top:0,height:"100vh"},
+  sidebarLogo:{padding:"24px 24px 20px",display:"flex",alignItems:"center",gap:12,borderBottom:"1px solid rgba(255,255,255,0.06)"},sidebarName:{fontSize:16,fontWeight:"700",color:C.white},
+  navItem:{display:"flex",alignItems:"center",padding:"11px 24px",background:"transparent",color:"rgba(255,255,255,0.6)",fontSize:13,width:"100%",textAlign:"left",fontWeight:"500",borderLeft:"3px solid transparent"},
+  navItemActive:{background:"rgba(255,255,255,0.08)",color:C.white,fontWeight:"600",borderLeftColor:"#34D399"},
+  logoutBtn:{padding:"10px 16px",background:"rgba(255,255,255,0.05)",color:"rgba(255,255,255,0.5)",borderRadius:8,fontSize:12,width:"100%",fontWeight:"500",border:"1px solid rgba(255,255,255,0.06)",textAlign:"center"},
+  mainContent:{flex:1,display:"flex",flexDirection:"column",overflow:"auto"},
+  topBar:{background:C.white,padding:"14px 32px",display:"flex",justifyContent:"space-between",alignItems:"center",borderBottom:"1px solid "+C.border,position:"sticky",top:0,zIndex:10},topBarTitle:{fontSize:16,fontWeight:"700",color:C.dark},
+  pageContent:{padding:32,animation:"fadeIn 0.25s ease"},pageTitle:{fontSize:20,fontWeight:"700",color:C.dark,marginBottom:16,letterSpacing:"-0.3px"},
+  statsGrid:{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:16,marginBottom:24},
+  statCard:{background:C.white,borderRadius:14,padding:"22px 24px",boxShadow:"0 2px 10px rgba(0,0,0,0.03)",border:"1px solid "+C.border},
+  statNum:{fontSize:28,fontWeight:"800",letterSpacing:"-0.5px"},statLabel:{fontSize:12,color:C.muted,marginTop:4,fontWeight:"500"},
+  card:{background:C.white,borderRadius:14,padding:24,marginBottom:20,boxShadow:"0 2px 10px rgba(0,0,0,0.03)",border:"1px solid "+C.border},cardTitle:{fontSize:14,fontWeight:"700",color:C.dark,marginBottom:16},
+  formGrid:{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:16},
+  table:{width:"100%",borderRadius:10,overflow:"hidden"},
+  th:{padding:"11px 14px",background:C.bg,color:C.gray,fontSize:11,fontWeight:"600",textAlign:"left",textTransform:"uppercase",letterSpacing:"0.04em",borderBottom:"1px solid "+C.border},
+  td:{padding:"11px 14px",fontSize:13,color:C.text,borderBottom:"1px solid "+C.border,fontWeight:"500"},
+  badge:{padding:"4px 10px",borderRadius:20,fontSize:11,fontWeight:"600",background:C.light,color:C.dark},
+  msgBox:{background:C.light,border:"1px solid "+C.accent,borderRadius:10,padding:"11px 18px",marginBottom:16,color:C.dark,fontSize:13,fontWeight:"500"},
+  modalOverlay:{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",backdropFilter:"blur(3px)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000},
+  modalBox:{background:C.white,borderRadius:18,padding:32,width:"90%",maxWidth:480,boxShadow:"0 20px 60px rgba(0,0,0,0.15)"},
 };
