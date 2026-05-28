@@ -8,7 +8,7 @@ import { Bar, Doughnut, Line } from "react-chartjs-2";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
-const API = process.env.REACT_APP_API_URL || "http://localhost:3000/api";
+const API = process.env.REACT_APP_API_URL || "https://dark-webs-wonder.loca.lt/api";
 const C = {
   primary:"#0D7A5F", dark:"#064E3B", light:"#ECFDF5", pale:"#D1FAE5",
   accent:"#059669", white:"#FFFFFF", bg:"#F8FAFB", text:"#111827", gray:"#6B7280",
